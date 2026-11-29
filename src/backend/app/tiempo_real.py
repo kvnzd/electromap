@@ -56,7 +56,10 @@ canal = CanalTiempoReal()
 
 
 def evento_alarma(alarma, accion: str) -> dict:
-    """Convierte una alarma en el mensaje que recibe el navegador (accion: 'creada' o 'resuelta')."""
+    """Convierte una alarma en el mensaje que recibe el navegador.
+
+    accion: 'creada', 'resuelta' o 'actualizada' (una alarma de temperatura que sube a crítica).
+    """
     return {
         "tipo": "alarma",
         "accion": accion,
