@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # Máxima de la aislación: 70 °C para PVC (NYA/THW); 90 °C para THHN o XLPE.
     temperatura_ambiente: float = 30.0
     temperatura_max_aislacion: float = 70.0
+    # Alarma de temperatura del conductor (Etapa 19b): advertencia desde aquí; crítica desde la máxima.
+    temperatura_advertencia: float = 60.0
     
     @property
     def sqlalchemy_url(self) -> str:

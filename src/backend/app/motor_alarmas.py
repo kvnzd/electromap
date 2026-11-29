@@ -15,6 +15,17 @@ Reglas:
 - Severidad: 'critica' si el valor pasa el límite en 10 % o más; si no, 'moderada'.
 - Las mediciones se revisan en orden de tiempo: si en un mismo envío hay un pico
   y luego vuelve a lo normal, queda registrada la alarma y su resolución.
+
+Temperatura ESTIMADA del conductor (Etapa 19b) → alarma 'temperatura_alta' del circuito:
+- No necesita umbral configurado: se revisa en todo circuito con calibre asignado,
+  contra lo que aguanta ESE cable (no contra el automático). Así detecta un cable mal
+  dimensionado aunque la corriente esté bajo el automático.
+- Advertencia ('moderada') desde TEMPERATURA_ADVERTENCIA (60 °C); 'critica' desde
+  TEMPERATURA_MAX_AISLACION (70 °C, la temperatura con que la norma define la tabla).
+- Si una advertencia abierta llega a crítica, se ACTUALIZA la misma alarma (sigue habiendo
+  una sola por circuito) y se avisa como 'actualizada'. No vuelve a bajar de crítica.
+- Se resuelve sola bajo la advertencia con el mismo margen del 2 % (60 °C → bajo 58,8 °C).
+- Si al circuito se le quita el calibre, la alarma abierta se resuelve con la siguiente medición.
 La temperatura del tablero (PT100, Historia 009) queda para el final.
 """
 import logging
@@ -23,11 +34,14 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Alarma, Circuito, UmbralConfigurado
+from app.config import settings
+from app.models import Alarma, CalibreCable, Circuito, UmbralConfigurado
+from app.temperatura import corriente_mayor, estimar_temperatura
 
 MARGEN = Decimal("0.02")    # histéresis para resolver
 CRITICO = Decimal("0.10")   # exceso desde el que la alarma es crítica
 TIPO_ALARMA = {"corriente": "umbral_corriente", "voltaje": "umbral_voltaje", "potencia": "umbral_potencia"}
+TIPO_TEMPERATURA = "temperatura_alta"
 FASES = ("a", "b", "c")
 log = logging.getLogger("electromap.auditoria")
 
@@ -86,6 +100,38 @@ def _severidad(valor: Decimal, limite: Decimal) -> str:
     return "critica" if abs(valor - limite) >= limite * CRITICO else "moderada"
 
 
+def _mm2(calibre: Decimal) -> str:
+    return f"{Decimal(calibre).normalize():f}".replace(".", ",")   # 1.50 → "1,5"; 10.00 → "10"
+
+
+def _revisar_temperatura(fila: dict, calibre: Decimal, ampacidad: float):
+    """(temperatura, severidad o None, límite, mensaje) de una medición, o None si falta la corriente."""
+    corriente = corriente_mayor(fila)
+    temperatura = estimar_temperatura(corriente, ampacidad)
+    if temperatura is None:
+        return None
+    t = Decimal(str(temperatura))
+    aviso = Decimal(str(settings.temperatura_advertencia))
+    maximo = Decimal(str(settings.temperatura_max_aislacion))
+    detalle = (f"cable {_mm2(calibre)} mm²: {_txt(t)} °C estimados, límite {maximo:.0f} °C, "
+               f"corriente {_txt(Decimal(str(corriente)))} A")
+    if t >= maximo:
+        return t, "critica", maximo, f"Temperatura del conductor sobre el límite — {detalle}"
+    if t >= aviso:
+        return t, "moderada", aviso, f"Temperatura del conductor cerca del límite (aviso desde {aviso:.0f} °C) — {detalle}"
+    return t, None, aviso, None
+
+
+def _cables(db: Session, ids) -> dict[int, tuple[Decimal, float]]:
+    """circuito_id → (calibre mm², ampacidad A), solo para circuitos con calibre en la tabla."""
+    filas = db.execute(
+        select(Circuito.id, Circuito.calibre_cable_mm2, CalibreCable.corriente_maxima)
+        .join(CalibreCable, Circuito.calibre_cable_mm2 == CalibreCable.calibre_mm2)
+        .where(Circuito.id.in_(ids))
+    ).all()
+    return {cid: (calibre, float(ampacidad)) for cid, calibre, ampacidad in filas}
+
+
 def evaluar_mediciones(db: Session, filas: list[dict]) -> list[tuple[int, Alarma, str]]:
     """Revisa las mediciones nuevas y crea o resuelve alarmas (sin commit).
 
@@ -101,8 +147,11 @@ def evaluar_mediciones(db: Session, filas: list[dict]) -> list[tuple[int, Alarma
         umbrales[(u.circuito_id, u.tipo_variable)] = u
     abiertas = {}
     for a in db.scalars(select(Alarma).where(
-            Alarma.circuito_id.in_(ids), Alarma.resuelto.is_(False), Alarma.tipo.in_(TIPO_ALARMA.values()))):
+            Alarma.circuito_id.in_(ids), Alarma.resuelto.is_(False),
+            Alarma.tipo.in_([*TIPO_ALARMA.values(), TIPO_TEMPERATURA]))):
         abiertas[(a.circuito_id, a.tipo)] = a
+
+    cables = _cables(db, ids)
 
     eventos = []
     for fila in sorted(filas, key=lambda f: f["medido_en"]):
@@ -134,4 +183,41 @@ def evaluar_mediciones(db: Session, filas: list[dict]) -> list[tuple[int, Alarma
                 eventos.append((tablero_de[cid], abierta, "resuelta"))
                 del abiertas[(cid, tipo)]
                 log.info("ALARMA %s resuelta: circuito %s volvió a la normalidad", tipo, cid)
+        eventos += _alarma_temperatura(db, fila, cables.get(cid), abiertas, tablero_de[cid])
     return eventos
+
+
+def _alarma_temperatura(db: Session, fila: dict, cable, abiertas: dict, tablero_id: int) -> list:
+    """Crea, sube a crítica o resuelve la alarma de temperatura del conductor de una medición."""
+    cid = fila["circuito_id"]
+    abierta = abiertas.get((cid, TIPO_TEMPERATURA))
+    if cable is None:                       # sin calibre: no se puede estimar
+        if abierta is None:
+            return []
+        abierta.resuelto, abierta.resuelto_en = True, fila["medido_en"]
+        del abiertas[(cid, TIPO_TEMPERATURA)]
+        return [(tablero_id, abierta, "resuelta")]
+    resultado = _revisar_temperatura(fila, *cable)
+    if resultado is None:
+        return []
+    t, severidad, limite, mensaje = resultado
+
+    if severidad and abierta is None:
+        alarma = Alarma(dispositivo_id=fila["dispositivo_id"], circuito_id=cid, tipo=TIPO_TEMPERATURA,
+                        severidad=severidad, valor_medido=t, valor_umbral=limite,
+                        mensaje=mensaje, generado_en=fila["medido_en"])
+        db.add(alarma)
+        db.flush()
+        abiertas[(cid, TIPO_TEMPERATURA)] = alarma
+        log.warning("ALARMA %s: circuito %s — %s", TIPO_TEMPERATURA, cid, mensaje)
+        return [(tablero_id, alarma, "creada")]
+    if severidad == "critica" and abierta is not None and abierta.severidad != "critica":
+        abierta.severidad, abierta.valor_medido, abierta.valor_umbral, abierta.mensaje = severidad, t, limite, mensaje
+        log.warning("ALARMA %s sube a crítica: circuito %s — %s", TIPO_TEMPERATURA, cid, mensaje)
+        return [(tablero_id, abierta, "actualizada")]
+    if severidad is None and abierta is not None and t <= limite * (1 - MARGEN):
+        abierta.resuelto, abierta.resuelto_en = True, fila["medido_en"]
+        del abiertas[(cid, TIPO_TEMPERATURA)]
+        log.info("ALARMA %s resuelta: circuito %s volvió a la normalidad", TIPO_TEMPERATURA, cid)
+        return [(tablero_id, abierta, "resuelta")]
+    return []

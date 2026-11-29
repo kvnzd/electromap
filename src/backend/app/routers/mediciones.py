@@ -182,4 +182,5 @@ def estado_actual(
                           for a in alarmas],
         temperatura_ambiente=settings.temperatura_ambiente,
         temperatura_max_aislacion=settings.temperatura_max_aislacion,
+        temperatura_advertencia=settings.temperatura_advertencia,
     )

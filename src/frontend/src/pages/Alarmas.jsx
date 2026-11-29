@@ -18,7 +18,7 @@ const TIPOS = {
   umbral_potencia: 'Potencia sobre el umbral',
   dispositivo_offline: 'Equipo desconectado',
   fase_caida: 'Fase caída',
-  temperatura_alta: 'Temperatura alta',
+  temperatura_alta: 'Temperatura del conductor',
   otro: 'Otra',
 }
 // Severidad: siempre texto + color (nunca solo color).

@@ -51,13 +51,14 @@ function Tendencia({ valores }) {
 
 // Temperatura ESTIMADA del cable (Etapa 19a): la calcula el backend con la corriente y la
 // ampacidad del calibre (no es una medición). Ámbar desde el 80 % de la máxima de la aislación.
-function TemperaturaCable({ circuito, medicion, tMax }) {
+// Colores iguales a la alarma de temperatura (Etapa 19b): ámbar desde el aviso, rojo desde el máximo.
+function TemperaturaCable({ circuito, medicion, tMax, tAviso }) {
   if (!circuito.ampacidad_cable) {
     return <p className="text-xs text-slate-400">Sin calibre de cable: asígnalo en Circuitos para estimar su temperatura.</p>
   }
   const t = medicion?.temperatura_conductor
   if (t == null) return null
-  const alta = t >= 0.8 * tMax
+  const alta = t >= (tAviso ?? 0.8 * tMax)
   const color = t >= tMax ? 'text-red-700' : alta ? 'text-amber-700' : 'text-slate-900'
   return (
     <p className="flex justify-between text-sm" title={`Estimada: ambiente + (máx. aislación ${numero(tMax, 0)} °C − ambiente) · (I / ${numero(circuito.ampacidad_cable, 0)} A)²`}>
@@ -85,7 +86,7 @@ function Carga({ corriente, automatico }) {
   )
 }
 
-function TarjetaCircuito({ circuito, tendencia, ahora, alarma, tMax }) {
+function TarjetaCircuito({ circuito, tendencia, ahora, alarma, tMax, tAviso }) {
   const m = circuito.ultima
   const edad = m ? ahora - new Date(m.medido_en).getTime() : null
   const antiguo = edad == null || edad > ANTIGUO_MS
@@ -127,7 +128,7 @@ function TarjetaCircuito({ circuito, tendencia, ahora, alarma, tMax }) {
           <span className="text-slate-500">Energía <strong className="tabular-nums text-slate-900">{numero(m.energia_kwh, 1)} kWh</strong></span>
         </p>
       )}
-      <TemperaturaCable circuito={circuito} medicion={m} tMax={tMax} />
+      <TemperaturaCable circuito={circuito} medicion={m} tMax={tMax} tAviso={tAviso} />
     </article>
   )
 }
@@ -172,11 +173,15 @@ function PanelTablero({ tableroId }) {
     } else if (evento.tipo === 'comunicacion') {
       setEstadoTablero((e) => e && { ...e, equipos: e.equipos.map((q) => (q.id === evento.dispositivo_id ? { ...q, ultima_comunicacion: evento.en } : q)) })
     } else if (evento.tipo === 'alarma') {
+      // creada → se agrega; actualizada (temperatura que sube a crítica) → se reemplaza; resuelta → se quita.
+      const alarma = { id: evento.alarma_id, tipo: evento.alarma_tipo, severidad: evento.severidad, mensaje: evento.mensaje, dispositivo_id: evento.dispositivo_id, circuito_id: evento.circuito_id }
       setEstadoTablero((e) => e && {
         ...e,
         alarmas_abiertas: evento.accion === 'creada'
-          ? [{ id: evento.alarma_id, tipo: evento.alarma_tipo, severidad: evento.severidad, mensaje: evento.mensaje, dispositivo_id: evento.dispositivo_id, circuito_id: evento.circuito_id }, ...e.alarmas_abiertas]
-          : e.alarmas_abiertas.filter((a) => a.id !== evento.alarma_id),
+          ? [alarma, ...e.alarmas_abiertas]
+          : evento.accion === 'actualizada'
+            ? e.alarmas_abiertas.map((a) => (a.id === evento.alarma_id ? alarma : a))
+            : e.alarmas_abiertas.filter((a) => a.id !== evento.alarma_id),
       })
     }
   }, [])
@@ -220,7 +225,8 @@ function PanelTablero({ tableroId }) {
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {estadoTablero.circuitos.map((c) => (
               <TarjetaCircuito key={c.id} circuito={c} tendencia={tendencias[c.id] ?? []} ahora={ahora}
-                alarma={alarmaDe(estadoTablero.alarmas_abiertas, c.id)} tMax={estadoTablero.temperatura_max_aislacion} />
+                alarma={alarmaDe(estadoTablero.alarmas_abiertas, c.id)} tMax={estadoTablero.temperatura_max_aislacion}
+                tAviso={estadoTablero.temperatura_advertencia} />
             ))}
           </div>
         )}

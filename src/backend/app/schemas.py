@@ -293,6 +293,7 @@ class EstadoTableroOut(BaseModel):
     alarmas_abiertas: list[AlarmaAbierta]
     temperatura_ambiente: float        # parámetros de la temperatura estimada (Etapa 19a)
     temperatura_max_aislacion: float
+    temperatura_advertencia: float     # desde aquí, alarma de temperatura moderada (Etapa 19b)
 
 
 # ---------- Umbrales de alarma por circuito (Etapa 14) ----------
